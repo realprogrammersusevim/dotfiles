@@ -19,7 +19,7 @@ fi
 source $_luarocks_cache
 unset _luarocks_cache
 path+=("$HOME/.luarocks/bin")
-source $HOME/.cargo/env # Cargo doing it's Rust stuff
+source $HOME/.cargo/env # Cargo doing its Rust stuff
 
 export PATH
 
@@ -28,6 +28,8 @@ export XDG_CONFIG_HOME="$HOME/.config"
 export BAT_COLOR="always"
 export BAT_STYLE="numbers,changes,snip"
 export BAT_THEME="OneHalfDark"
+export SUDO_ASKPASS="$HOME/code/cli-tools/scripts/askpass"
+
 export EDITOR="nvim"
 export VISUAL="nvim"
 export GIT_EDITOR="nvim"
