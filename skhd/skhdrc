@@ -7,7 +7,6 @@ rcmd + shift - b : ~/.config/skhd/new_window_here app.zen-browser.zen "/Applicat
 rcmd - t         : ~/.config/skhd/focus_app com.mitchellh.ghostty
 rcmd + shift - t : ~/.config/skhd/new_window_here com.mitchellh.ghostty ~/.config/skhd/ghostty_window
 rcmd - g         : ~/.config/skhd/focus_app com.apple.Safari.WebApp.0FFE273A-C34A-495D-A735-77201FC8BF1D # GitHub web app
-rcmd - u         : ~/.config/skhd/focus_app com.apple.Safari.WebApp.E4A4E123-F75C-4B85-B398-5132412E756A # Canvas web app
 rcmd - k         : ~/.config/skhd/focus_app net.ankiweb.launcher
 rcmd + shift - m : ~/.config/skhd/focus_app com.apple.Music
 rcmd - l         : ~/.config/skhd/focus_app com.anthropic.claudefordesktop
