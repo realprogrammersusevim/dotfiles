@@ -10,16 +10,23 @@ source "$(dirname "$0")/wm.sh"
 slot=$1
 bundle_id=$2
 
-read -r id visible focused < <(omniwmctl query windows --bundle-id "$bundle_id" --scratchpad \
-  --fields id,scratchpad-index,is-visible,is-focused --format json |
-  jq -r --argjson s "$slot" '.result.payload.windows[]
-    | select(.scratchpadIndex == $s) | "\(.id) \(.isVisible) \(.isFocused)"' | head -n 1)
+# This slot's window, and whether a window from another slot is showing.
+read -r id visible focused others < <(omniwmctl query windows --scratchpad \
+  --fields id,app,scratchpad-index,is-visible,is-focused --format json |
+  jq -r --argjson s "$slot" --arg b "$bundle_id" '.result.payload.windows as $w
+    | any($w[]; .scratchpadIndex != $s and .isVisible) as $others
+    | first($w[] | select(.scratchpadIndex == $s and .app.bundleId == $b))
+    | "\(.id) \(.isVisible) \(.isFocused) \($others)"')
 
 if [[ -n $id ]]; then
   # Shown: bring it forward, or hide it if it's already in front. Hidden: show
   # it; OmniWM puts it back in its spot, focuses it, and hides any other one.
   if [[ $visible != true ]]; then
-    wm_scratchpad_show "$slot" "$id"
+    if [[ $others == true ]]; then
+      wm_scratchpad_show "$slot" "$id" # checks it worked (see there)
+    else
+      omniwmctl command scratchpad toggle "$slot" >/dev/null
+    fi
   elif [[ $focused != true ]]; then
     omniwmctl window focus "$id" >/dev/null
   else
@@ -32,6 +39,5 @@ elif ! omniwmctl window mark focus "peek-$slot" >/dev/null 2>&1; then # promoted
     open -b "$bundle_id"
     id=$(wm_wait_new_window "$bundle_id" "") || exit 1
   fi
-  omniwmctl window assign-to-scratchpad "$id" "$slot" >/dev/null
-  wm_scratchpad_show_centered "$slot" "$id" "$bundle_id"
+  wm_scratchpad_adopt "$id" "$slot"
 fi

@@ -2,6 +2,7 @@
 # All state lives in OmniWM itself (scratchpad slots and window marks).
 
 export PATH="/opt/homebrew/bin:$PATH"
+WM_DIR=$(dirname "${BASH_SOURCE[0]}")
 
 # Window ids for a bundle id, most recently used first.
 # Pass --scratchpad or --no-scratchpad to filter.
@@ -45,15 +46,32 @@ wm_focus_or_cycle() {
   return 0
 }
 
+# Wait for OmniWM to report some state, without polling: follow event stream $2
+# (it opens with the current state, so something that already happened counts)
+# until jq filter $3, run on each event's payload, outputs something, and print
+# that. Gives up after $1 seconds. Extra arguments go to jq (--arg, --argjson).
+# usage: wm_await <seconds> <channel> <filter> [jq args...]
+wm_await() {
+  local limit=$1 channel=$2 filter=$3 pid out
+  local fifo=${TMPDIR:-/tmp}/wm_await.$$.$RANDOM
+  shift 3
+  mkfifo "$fifo" || return 1
+  timeout "$limit" omniwmctl subscribe "$channel" --format ndjson >"$fifo" &
+  pid=$!
+  out=$(jq -nr "$@" "first(inputs | select(.kind == \"event\") | .result.payload | $filter)" <"$fifo")
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  rm -f "$fifo"
+  [[ -n $out ]] && echo "$out"
+}
+
 # Wait for a window id for $1 that is not in the newline-separated list $2.
 wm_wait_new_window() {
-  local bundle_id=$1 before=$2 new_id
-  for _ in $(seq 60); do
-    new_id=$(comm -13 <(sort <<<"$before") <(wm_windows "$bundle_id" | sort) | head -n 1)
-    [[ -n $new_id ]] && { echo "$new_id"; return 0; }
-    sleep 0.1
-  done
-  return 1
+  local new_id
+  new_id=$(wm_await 6 windows-changed '($before | split("\n")) as $old
+    | first(.windows[] | select(.app.bundleId == $bundle and (.id | IN($old[]) | not)) | .id)' \
+    --arg bundle "$1" --arg before "$2")
+  [[ -n $new_id ]] && echo "$new_id"
 }
 
 # Show scratchpad slot $1 holding window $2. When another scratchpad is showing,
@@ -61,33 +79,38 @@ wm_wait_new_window() {
 wm_scratchpad_show() {
   for _ in 1 2; do
     omniwmctl command scratchpad toggle "$1" >/dev/null
-    for _ in $(seq 10); do
-      omniwmctl query windows --window "$2" --fields is-visible --format json |
-        jq -e '.result.payload.windows[0].isVisible' >/dev/null && return 0
-      sleep 0.05
-    done
+    wm_await 0.5 windows-changed '.windows[] | select(.id == $id and .isVisible) | .id' \
+      --arg id "$2" >/dev/null && return 0
   done
   return 1
 }
 
-# Show scratchpad slot $1 (holding window $2 of app $3) centered on screen.
-# OmniWM remembers a floating window's spot, so this is only needed when a
-# window first goes into a slot; after that a plain toggle puts it back there.
-wm_scratchpad_show_centered() {
-  wm_scratchpad_show "$1" "$2"
-  sleep 0.3 # let the reveal finish, or it restores the old frame over ours
-  wm_center_front_window "$3"
-  omniwmctl window focus "$2" >/dev/null
+# Put window $1 into scratchpad slot $2 and show it centered.
+# OmniWM shows a slot's window at the spot it saved when the window joined, and
+# saves a new spot only from a move while the window is shown. So show it, and
+# center it the moment OmniWM has put it there: a brief glimpse of the old spot
+# on the first show, then it opens centered every time. (Centering it before it
+# joins can't be done reliably: right after floating a window, OmniWM puts back
+# its own frame over ours.)
+wm_scratchpad_adopt() {
+  local id=$1 slot=$2 pid number x y w h
+  read -r x y w h < <(wm_overlay_geometry) || return 1
+  read -r pid number < <(omniwmctl query windows --window "$id" --fields pid,window-id --format json |
+    jq -r '.result.payload.windows[0] | "\(.pid) \(.windowId)"')
+  omniwmctl window assign-to-scratchpad "$id" "$slot" >/dev/null
+  wm_set_frame "$pid" "$number" "$x" "$y" "$w" "$h" \
+    bash -c 'source "$1" && wm_scratchpad_show "$2" "$3"' _ "$WM_DIR/wm.sh" "$slot" "$id"
+  omniwmctl window focus "$id" >/dev/null
 }
 
-# Center an app's front window on the current display at a fixed fraction of the
-# usable screen.
-# usage: wm_center_front_window <bundle-id> [width-fraction] [height-fraction]
-wm_center_front_window() {
-  local bundle_id=$1 wf=${2:-0.6} hf=${3:-0.75} geometry
+# The frame for a quick-check overlay: a fixed fraction of the current display's
+# usable area, centered. Prints "x y width height" in Accessibility coordinates.
+# usage: wm_overlay_geometry [width-fraction] [height-fraction]
+wm_overlay_geometry() {
+  local wf=${1:-0.6} hf=${2:-0.75}
   # OmniWM reports Cocoa coordinates (origin bottom-left of the main display);
   # Accessibility wants top-left, so flip y using the main display's height.
-  geometry=$(omniwmctl query displays --fields is-main,is-current,frame,visible-frame --format json |
+  omniwmctl query displays --fields is-main,is-current,frame,visible-frame --format json |
     jq -r --argjson wf "$wf" --argjson hf "$hf" '
       .result.payload.displays as $d
       | ($d[] | select(.isMain) | .frame.height) as $mainH
@@ -95,12 +118,21 @@ wm_center_front_window() {
       | ($v.width * $wf | floor) as $w | ($v.height * $hf | floor) as $h
       | [($v.x + ($v.width - $w) / 2 | floor),
          ($mainH - ($v.y + ($v.height - $h) / 2) - $h | floor), $w, $h]
-      | @tsv')
-  read -r x y w h <<<"$geometry"
-  [[ -n $h ]] || return 1
-  osascript -e "tell application \"System Events\" to tell (first process whose bundle identifier is \"$bundle_id\")
-    set win to first window whose subrole is \"AXStandardWindow\"
-    set position of win to {$x, $y}
-    set size of win to {$w, $h}
-  end tell" >/dev/null
+      | @tsv'
+}
+
+# Move and resize a window through Accessibility, with set_frame.swift (built on
+# first use and after edits; it takes milliseconds where AppleScript took ~200).
+# Given a command that makes OmniWM move the window, it places the window once
+# OmniWM is done (see there).
+# usage: wm_set_frame <pid> <window-number> <x> <y> <width> <height> [command...]
+WM_SET_FRAME=${XDG_CACHE_HOME:-$HOME/.cache}/skhd/set_frame
+wm_set_frame() {
+  local src=$WM_DIR/set_frame.swift
+  if [[ ! -x $WM_SET_FRAME || $src -nt $WM_SET_FRAME ]]; then
+    mkdir -p "${WM_SET_FRAME%/*}" &&
+      swiftc -O -o "$WM_SET_FRAME.$$" "$src" &&
+      mv -f "$WM_SET_FRAME.$$" "$WM_SET_FRAME" || return 1
+  fi
+  "$WM_SET_FRAME" "$@"
 }

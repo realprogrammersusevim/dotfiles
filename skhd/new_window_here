@@ -6,29 +6,17 @@
 #
 # usage: new_window_here <bundle-id> <command> [args...]
 
-export PATH="/opt/homebrew/bin:$PATH"
+source "$(dirname "$0")/wm.sh"
 
 bundle_id="$1"
 shift
 
-window_ids() {
-  omniwmctl query windows --bundle-id "$bundle_id" --fields id --format json |
-    jq -r '.result.payload.windows[].id'
-}
-
-workspace=$(omniwmctl query active-workspace --format json |
-  jq -r '.result.payload.workspace.rawName')
-before=$(window_ids)
+workspace=$(wm_active_workspace)
+before=$(wm_windows "$bundle_id")
 
 "$@" &
 
-for _ in $(seq 50); do
-  sleep 0.1
-  new_id=$(comm -13 <(sort <<<"$before") <(window_ids | sort) | head -n 1)
-  [[ -n "$new_id" ]] && break
-done
-
-[[ -z "$new_id" ]] && exit 0
+new_id=$(wm_wait_new_window "$bundle_id" "$before") || exit 0
 
 omniwmctl window move-to-workspace "$new_id" "$workspace"
 omniwmctl workspace focus-name "$workspace"

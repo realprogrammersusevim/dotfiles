@@ -19,8 +19,4 @@ fi
 
 read -r _ slot < <(wm_marked peek- | grep "^$id ")
 [[ -n $slot ]] || exit 0
-bundle_id=$(omniwmctl query windows --window "$id" --fields app --format json |
-  jq -r '.result.payload.windows[0].app.bundleId')
-omniwmctl window assign-to-scratchpad "$id" "$slot" >/dev/null
-sleep 0.3 # wait for it to actually be parked before showing it again
-wm_scratchpad_show_centered "$slot" "$id" "$bundle_id" # tiling changed its frame
+wm_scratchpad_adopt "$id" "$slot" # tiling changed its frame
