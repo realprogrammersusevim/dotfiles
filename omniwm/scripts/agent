@@ -8,10 +8,63 @@
 #        agent new       new agent window in the current workspace
 #        agent shot      screenshot a region, paste it into the most recent agent
 #        agent shot-new  screenshot a region, paste it into a new agent
+#
+# Bound in ../init.luau, which starts it detached from OmniWM.
 
-source "$(dirname "$0")/wm.sh"
+export PATH="/opt/homebrew/bin:$PATH"
 
 GHOSTTY=com.mitchellh.ghostty
+
+# Window ids for a bundle id, most recently used first.
+wm_windows() {
+  omniwmctl query windows --bundle-id "$1" --sort mru --fields id --format json |
+    jq -r '.result.payload.windows[].id'
+}
+
+wm_focused_id() {
+  omniwmctl query focused-window --format json | jq -r '.result.payload.window.id // empty'
+}
+
+wm_active_workspace() {
+  omniwmctl query active-workspace --format json | jq -r '.result.payload.workspace.rawName'
+}
+
+# Ids of windows with a mark starting with $1, as "<window id> <rest of mark name>".
+wm_marked() {
+  omniwmctl window mark list --json | jq -r --arg p "$1" \
+    '.result.payload.marks[] | select(.name | startswith($p)) | "\(.id) \(.name | ltrimstr($p))"'
+}
+
+# Focus the most recent window in the list, or cycle to the least recent one if
+# a window from the list is already focused (repeated presses walk through all).
+wm_focus_or_cycle() {
+  local ids=("$@") focused
+  ((${#ids[@]})) || return 1
+  focused=$(wm_focused_id)
+  if [[ ${ids[0]} == "$focused" ]]; then
+    ((${#ids[@]} > 1)) && omniwmctl window focus "${ids[${#ids[@]}-1]}" >/dev/null
+  else
+    omniwmctl window focus "${ids[0]}" >/dev/null
+  fi
+  return 0
+}
+
+# Wait (up to 6 seconds, without polling) for a window of app $1 whose id is not
+# in the newline-separated list $2, and print its id. OmniWM's event stream
+# opens with the current state, so a window that already appeared counts.
+wm_wait_new_window() {
+  local fifo=${TMPDIR:-/tmp}/agent.$$.$RANDOM pid out
+  mkfifo "$fifo" || return 1
+  timeout 6 omniwmctl subscribe windows-changed --format ndjson >"$fifo" &
+  pid=$!
+  out=$(jq -nr --arg bundle "$1" --arg before "$2" '($before | split("\n")) as $old
+    | first(inputs | select(.kind == "event") | .result.payload.windows[]
+      | select(.app.bundleId == $bundle and (.id | IN($old[]) | not)) | .id)' <"$fifo")
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  rm -f "$fifo"
+  [[ -n $out ]] && echo "$out"
+}
 
 # Agent windows as "<window id> <terminal id>", most recently used first.
 agents() {
